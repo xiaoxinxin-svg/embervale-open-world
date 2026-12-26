@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Embervale — A Tiny Open World</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#10131f;color:#eef1ff}
+header{padding:14px 18px 6px}h1{margin:0;font-size:28px}.sub{color:#aab3d6;margin:4px 0 10px}
+.wrap{display:flex;gap:14px;flex-wrap:wrap;padding:0 18px 18px}
+canvas{background:#79a85b;border:2px solid #2c3460;border-radius:12px;max-width:100%;height:auto}
+.panel{background:#1a1f38;border:1px solid #2c3460;border-radius:12px;padding:14px;width:300px;max-width:100%}
+.bar{height:12px;background:#2c3460;border-radius:6px;overflow:hidden;margin:4px 0 10px}.bar i{display:block;height:100%}
+.hp i{background:#e5484d}.xp i{background:#f5b301}
+button{background:#c2187a;color:#fff;border:0;border-radius:8px;padding:8px 13px;margin:3px;cursor:pointer;font-weight:600}
+button.alt{background:#2c3460}button:hover{filter:brightness(1.15)}
+#log{height:120px;overflow:auto;background:#12162b;border-radius:8px;padding:8px;font-size:13px;line-height:1.5}
+.quest{color:#ffd166;font-weight:700}.small{color:#aab3d6;font-size:13px}
+.touch{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+</style></head><body>
+<header><h1>🌍 Embervale</h1>
+<div class="sub">A tiny open world in one file — explore, take quests, fight slimes, gather loot, survive the night.</div></header>
+<div class="wrap">
+<div>
+<canvas id="game" width="720" height="520"></canvas>
+<div class="touch">
+<button class="alt" data-dir="up">⬆</button><button class="alt" data-dir="left">⬅</button>
+<button class="alt" data-dir="down">⬇</button><button class="alt" data-dir="right">➡</button>
+<button id="btnAttack">⚔ Attack (Space)</button>
+<button id="btnTalk" class="alt">💬 Talk / Gather (E)</button>
+</div>
+<p class="small">Move: WASD / arrow keys · Attack: Space or J · Talk &amp; gather: E · Sprint: Shift</p>
+</div>
+<div class="panel">
+<h3 style="margin-top:0">Hero</h3>
+<div>❤ HP <span id="hpText"></span></div><div class="bar hp"><i id="hpBar"></i></div>
+<div>⭐ Level <span id="lvl"></span> · XP <span id="xpText"></span></div><div class="bar xp"><i id="xpBar"></i></div>
+<div>🪙 Gold: <b id="gold"></b> &nbsp; 🕐 <span id="clock"></span> <span id="phase"></span></div>
+<h3>Quest</h3><div id="quest" class="quest"></div><div id="questHint" class="small"></div>
+<h3>🎒 Inventory</h3><div id="inv" class="small"></div>
+<button id="btnPotion" class="alt">Drink potion (Q)</button>
+<h3>Log</h3><div id="log"></div>
+<div style="margin-top:10px">
+<button id="btnSave">💾 Save</button><button id="btnLoad" class="alt">Load</button><button id="btnReset" class="alt">New game</button>
+</div>
+<p class="small">Progress auto-saves to your browser. At night slimes get faster and stronger — find the campfire to heal.</p>
+</div></div>
+<script>
+"use strict";
+var cv=document.getElementById("game"),ctx=cv.getContext("2d");
+var W=1600,H=1200,TILE=40;
+var keys={},touchDir=null,last=0,msgTimer=0;
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+function dist(a,b){var dx=a.x-b.x,dy=a.y-b.y;return Math.sqrt(dx*dx+dy*dy);}
+function rnd(a,b){return a+Math.random()*(b-a);}
+var trees=[],rocks=[],flowers=[],enemies=[],pickups=[];
+var npcs=[
+ {x:260,y:240,name:"Elder Mira",color:"#ffd166",role:"quest"},
+ {x:1180,y:300,name:"Trader Bram",color:"#7bd3f7",role:"trade"},
+ {x:820,y:900,name:"Fisher June",color:"#a7f3d0",role:"chat"}];
+var campfire={x:340,y:330};
+var player,questIdx,gameTime,day;
+var quests=[
+ {title:"Talk to Elder Mira in the village (north-west).",hint:"Follow the yellow marker.",check:function(){return flags.talkedMira;}},
+ {title:"Defeat 3 slimes in the meadow.",hint:"Space to attack. Watch your HP!",check:function(){return flags.slimes>=3;}},
+ {title:"Gather 5 herbs (green sparkles).",hint:"Press E near a herb.",check:function(){return player.inv.herb>=5;}},
+ {title:"Defeat the big Slime King (south-east).",hint:"Bring potions. Press Q to drink.",check:function(){return flags.king;}},
+ {title:"Return to Elder Mira.",hint:"She waits by the village houses.",check:function(){return flags.returned;}},
+ {title:"🏆 You saved Embervale! Free-roam: level up and collect gold.",hint:"New slimes keep spawning.",check:function(){return false;}}];
+var flags={};
+function resetWorld(){
+ trees=[];rocks=[];flowers=[];enemies=[];pickups=[];flags={slimes:0};
+ var i;
+ for(i=0;i<90;i++)trees.push({x:rnd(40,W-40),y:rnd(40,H-40),r:rnd(14,24)});
+ for(i=0;i<36;i++)rocks.push({x:rnd(40,W-40),y:rnd(40,H-40),r:rnd(8,16)});
+ for(i=0;i<50;i++)flowers.push({x:rnd(30,W-30),y:rnd(30,H-30),c:["#ff8fab","#ffd166","#c77dff","#ffffff"][i%4]});
+ for(i=0;i<14;i++)spawnSlime(false);
+ spawnSlime(true);
+ for(i=0;i<12;i++)pickups.push({x:rnd(60,W-60),y:rnd(60,H-60),type:"herb",taken:false});
+ for(i=0;i<8;i++)pickups.push({x:rnd(60,W-60),y:rnd(60,H-60),type:"coin",taken:false});
+ player={x:300,y:300,r:16,hp:100,maxhp:100,level:1,xp:0,gold:0,speed:185,atkCd:0,hurtCd:0,face:1,inv:{herb:0,potion:2,gem:0}};
+ questIdx=0;gameTime=0.32;day=1;
+ log("Welcome to Embervale! Elder Mira wants to see you.");
+}
+function spawnSlime(king){
+ enemies.push({x:king?1350:rnd(500,W-80),y:king?950:rnd(200,H-80),r:king?34:16,
+  hp:king?220:45,maxhp:king?220:45,king:!!king,speed:king?52:rnd(42,66),
+  dmg:king?16:7,atkCd:0,wob:Math.random()*6.28});
+}
+function log(t){
+ var el=document.getElementById("log");
+ el.innerHTML+="<div>"+t+"</div>";el.scrollTop=el.scrollHeight;
+}
+function gainXp(n){
+ player.xp+=n;
+ var need=player.level*60;
+ while(player.xp>=need){player.xp-=need;player.level++;player.maxhp+=20;player.hp=player.maxhp;
+  log("⭐ Level up! You are level "+player.level+". HP restored.");need=player.level*60;}
+}
+function isNight(){return gameTime<0.25||gameTime>0.78;}
+function update(dt){
+ gameTime+=dt/150;if(gameTime>=1){gameTime-=1;day++;log("🌅 Day "+day+" begins.");}
+ var dx=0,dy=0;
+ if(keys.left)dx-=1;if(keys.right)dx+=1;if(keys.up)dy-=1;if(keys.down)dy+=1;
+ if(touchDir==="left")dx-=1;if(touchDir==="right")dx+=1;if(touchDir==="up")dy-=1;if(touchDir==="down")dy+=1;
+ var sp=player.speed*(keys.shift?1.55:1);
+ if(dx||dy){var m=Math.sqrt(dx*dx+dy*dy);player.x+=dx/m*sp*dt;player.y+=dy/m*sp*dt;if(dx)player.face=dx>0?1:-1;}
+ player.x=clamp(player.x,24,W-24);player.y=clamp(player.y,24,H-24);
+ trees.concat(rocks).forEach(function(o){
+  var d=dist(player,o),min=player.r+o.r*0.55;
+  if(d<min&&d>0){player.x+=(player.x-o.x)/d*(min-d);player.y+=(player.y-o.y)/d*(min-d);}
+ });
+ player.atkCd=Math.max(0,player.atkCd-dt);player.hurtCd=Math.max(0,player.hurtCd-dt);
+ if(dist(player,campfire)<70&&player.hp<player.maxhp){
+  player.hp=Math.min(player.maxhp,player.hp+9*dt);
+ }
+ enemies.forEach(function(e){
+  e.wob+=dt*6;e.atkCd=Math.max(0,e.atkCd-dt);
+  var d=dist(e,player),aggro=e.king?340:250;
+  if(d<aggro&&d>e.r+player.r-4){
+   var s=e.speed*(isNight()?1.35:1);
+   e.x+=(player.x-e.x)/d*s*dt;e.y+=(player.y-e.y)/d*s*dt;
+  }
+  if(d<e.r+player.r+2&&e.atkCd<=0&&player.hurtCd<=0){
+   e.atkCd=0.9;player.hurtCd=0.45;
+   var dmg=e.dmg*(isNight()?1.4:1);
+   player.hp-=dmg;log("💥 A "+(e.king?"Slime King":"slime")+" hits you for "+Math.round(dmg)+".");
+   if(player.hp<=0){player.hp=Math.round(player.maxhp/2);player.x=campfire.x+40;player.y=campfire.y+30;
+    player.gold=Math.max(0,player.gold-10);log("😵 You fainted and woke by the campfire. -10 gold.");}
+  }
+ });
+ pickups.forEach(function(p){
+  if(!p.taken&&p.type==="coin"&&dist(player,p)<30){p.taken=true;player.gold+=5;log("🪙 +5 gold");}
+ });
+ if(quests[questIdx]&&quests[questIdx].check()){
+  questIdx++;gainXp(40);player.gold+=15;
+  log("✅ Quest complete! +40 XP, +15 gold.");
+  if(questIdx<quests.length)log("📜 New quest: "+quests[questIdx].title);
+ }
+ msgTimer+=dt;if(msgTimer>20){msgTimer=0;save(true);}
+ updateHud();
+}
+function attack(){
+ if(player.atkCd>0)return;player.atkCd=0.38;
+ var hit=false;
+ enemies.forEach(function(e){
+  if(dist(player,e)<86+e.r){
+   hit=true;e.hp-=18+player.level*3;
+   e.x+=(e.x-player.x)*0.18;e.y+=(e.y-player.y)*0.18;
+   if(e.hp<=0&&!e.dead){
+    e.dead=true;flags.slimes++;
+    if(e.king){flags.king=true;player.inv.gem++;log("👑 Slime King defeated! You got a royal gem.");gainXp(120);player.gold+=80;}
+    else{log("⚔ Slime defeated! ("+flags.slimes+" total)");gainXp(22);player.gold+=rnd(3,9)|0;
+     if(Math.random()<0.3){player.inv.potion++;log("🧪 It dropped a potion!");}
+     setTimeout(function(){spawnSlime(false);},4000);}
+   }
+  }
+ });
+ if(!hit)log("⚔ You swing at the air.");
+ enemies=enemies.filter(function(e){return !e.dead;});
+}
+function interact(){
+ var i,n,p;
+ for(i=0;i<npcs.length;i++){n=npcs[i];
+  if(dist(player,n)<64){
+   if(n.role==="quest"){
+    if(questIdx===0){flags.talkedMira=true;log("🧙 Elder Mira: Slimes are invading! Please help us, hero.");}
+    else if(questIdx===4){flags.returned=true;log("🧙 Elder Mira: You did it! Embervale is safe again.");}
+    else log("🧙 Elder Mira: The meadow needs you. Check your quest.");
+   }else if(n.role==="trade"){
+    if(player.inv.herb>=2){player.inv.herb-=2;player.inv.potion++;log("🧑 Trader Bram: 2 herbs for a potion. Deal!");}
+    else log("🧑 Trader Bram: Bring me 2 herbs and I will trade a potion.");
+   }else log("🎣 Fisher June: Fish bite best at dawn. Slimes bite all day.");
+   return;
+  }
+ }
+ for(i=0;i<pickups.length;i++){p=pickups[i];
+  if(!p.taken&&p.type==="herb"&&dist(player,p)<46){
+   p.taken=true;player.inv.herb++;log("🌿 Gathered an herb ("+player.inv.herb+").");return;
+  }
+ }
+ log("Nothing to do here. Find a person or a green herb sparkle.");
+}
+function drinkPotion(){
+ if(player.inv.potion>0&&player.hp<player.maxhp){
+  player.inv.potion--;player.hp=Math.min(player.maxhp,player.hp+55);log("🧪 Potion drunk. +55 HP.");
+ }else log("No potion needed or none left.");
+}
+function updateHud(){
+ document.getElementById("hpText").textContent=Math.ceil(player.hp)+"/"+player.maxhp;
+ document.getElementById("hpBar").style.width=clamp(player.hp/player.maxhp*100,0,100)+"%";
+ document.getElementById("lvl").textContent=player.level;
+ document.getElementById("xpText").textContent=player.xp+"/"+(player.level*60);
+ document.getElementById("xpBar").style.width=clamp(player.xp/(player.level*60)*100,0,100)+"%";
+ document.getElementById("gold").textContent=player.gold;
+ var hrs=Math.floor(gameTime*24),mins=Math.floor((gameTime*24-hrs)*60);
+ document.getElementById("clock").textContent="Day "+day+" "+(hrs<10?"0":"")+hrs+":"+(mins<10?"0":"")+mins;
+ document.getElementById("phase").textContent=isNight()?"🌙 Night (danger!)":"☀ Day";
+ var q=quests[Math.min(questIdx,quests.length-1)];
+ document.getElementById("quest").textContent=q.title;
+ document.getElementById("questHint").textContent=q.hint;
+ document.getElementById("inv").innerHTML=
+  "🌿 Herbs: "+player.inv.herb+"<br>🧪 Potions: "+player.inv.potion+"<br>💎 Royal gems: "+player.inv.gem+
+  "<br>🟢 Slimes defeated: "+flags.slimes;
+}
+function draw(){
+ var camX=clamp(player.x-cv.width/2,0,W-cv.width),camY=clamp(player.y-cv.height/2,0,H-cv.height);
+ ctx.save();ctx.translate(-camX,-camY);
+ ctx.fillStyle="#79a85b";ctx.fillRect(camX,camY,cv.width,cv.height);
+ ctx.fillStyle="#6b9a4f";
+ var gx,gy;for(gx=0;gx<W;gx+=TILE)for(gy=0;gy<H;gy+=TILE)if(((gx+gy)/TILE)%2===0)ctx.fillRect(gx,gy,TILE,TILE);
+ // village houses
+ [[150,140],[330,130],[180,360]].forEach(function(h){
+  ctx.fillStyle="#e8dcc3";ctx.fillRect(h[0],h[1],84,64);
+  ctx.fillStyle="#b5533c";ctx.beginPath();ctx.moveTo(h[0]-8,h[1]);ctx.lineTo(h[0]+42,h[1]-38);ctx.lineTo(h[0]+92,h[1]);ctx.fill();
+  ctx.fillStyle="#6b4a2f";ctx.fillRect(h[0]+32,h[1]+30,20,34);
+ });
+ // lake
+ ctx.fillStyle="#5aa7d6";ctx.beginPath();ctx.ellipse(1050,880,190,110,0,0,6.29);ctx.fill();
+ ctx.fillStyle="#8fd0f2";ctx.beginPath();ctx.ellipse(1000,850,90,40,0,0,6.29);ctx.fill();
+ flowers.forEach(function(f){ctx.fillStyle=f.c;ctx.beginPath();ctx.arc(f.x,f.y,3,0,6.29);ctx.fill();});
+ rocks.forEach(function(r){ctx.fillStyle="#8d93a5";ctx.beginPath();ctx.arc(r.x,r.y,r.r,0,6.29);ctx.fill();});
+ pickups.forEach(function(p){
+  if(p.taken)return;
+  if(p.type==="herb"){ctx.font="20px serif";ctx.fillText("🌿",p.x-10,p.y+7);}
+  else{ctx.font="16px serif";ctx.fillText("🪙",p.x-8,p.y+6);}
+ });
+ // campfire
+ ctx.font="30px serif";ctx.fillText("🔥",campfire.x-15,campfire.y+10);
+ ctx.fillStyle="rgba(255,180,60,0.18)";ctx.beginPath();ctx.arc(campfire.x,campfire.y,70,0,6.29);ctx.fill();
+ trees.forEach(function(t){
+  ctx.fillStyle="#6b4a2f";ctx.fillRect(t.x-4,t.y,8,18);
+  ctx.fillStyle="#2f7d3a";ctx.beginPath();ctx.arc(t.x,t.y-8,t.r,0,6.29);ctx.fill();
+  ctx.fillStyle="#3a9a4a";ctx.beginPath();ctx.arc(t.x-6,t.y-14,t.r*0.6,0,6.29);ctx.fill();
+ });
+ npcs.forEach(function(n){
+  ctx.fillStyle=n.color;ctx.beginPath();ctx.arc(n.x,n.y,16,0,6.29);ctx.fill();
+  ctx.fillStyle="#222";ctx.beginPath();ctx.arc(n.x-5,n.y-3,2.4,0,6.29);ctx.arc(n.x+5,n.y-3,2.4,0,6.29);ctx.fill();
+  ctx.fillStyle="#fff";ctx.font="bold 12px system-ui";ctx.textAlign="center";
+  ctx.fillText(n.name,n.x,n.y-24);ctx.fillText("!",n.x,n.y-38);ctx.textAlign="left";
+ });
+ enemies.forEach(function(e){
+  var sq=1+Math.sin(e.wob)*0.12;
+  ctx.fillStyle=e.king?"#8e44ad":"#57c84d";
+  ctx.beginPath();ctx.ellipse(e.x,e.y,e.r*sq,e.r/sq,0,0,6.29);ctx.fill();
+  ctx.fillStyle="#fff";ctx.beginPath();
+  ctx.arc(e.x-e.r*0.35,e.y-3,e.r*0.22,0,6.29);ctx.arc(e.x+e.r*0.35,e.y-3,e.r*0.22,0,6.29);ctx.fill();
+  ctx.fillStyle="#222";ctx.beginPath();
+  ctx.arc(e.x-e.r*0.35,e.y-3,3,0,6.29);ctx.arc(e.x+e.r*0.35,e.y-3,3,0,6.29);ctx.fill();
+  if(e.king){ctx.font="24px serif";ctx.fillText("👑",e.x-12,e.y-e.r-6);}
+  ctx.fillStyle="#333";ctx.fillRect(e.x-e.r,e.y-e.r-12,e.r*2,5);
+  ctx.fillStyle="#e5484d";ctx.fillRect(e.x-e.r,e.y-e.r-12,e.r*2*clamp(e.hp/e.maxhp,0,1),5);
+ });
+ // player
+ if(player.hurtCd<=0||Math.floor(performance.now()/90)%2===0){
+  ctx.fillStyle="#3b6fe0";ctx.beginPath();ctx.arc(player.x,player.y,player.r,0,6.29);ctx.fill();
+  ctx.fillStyle="#f2c99a";ctx.beginPath();ctx.arc(player.x,player.y-6,9,0,6.29);ctx.fill();
+  ctx.fillStyle="#222";ctx.beginPath();ctx.arc(player.x+player.face*3-3,player.y-7,1.8,0,6.29);ctx.arc(player.x+player.face*3+3,player.y-7,1.8,0,6.29);ctx.fill();
+  ctx.strokeStyle="#ddd";ctx.lineWidth=4;ctx.beginPath();
+  var sw=player.atkCd>0.2?0.9:0.3;
+  ctx.moveTo(player.x+player.face*12,player.y+4);
+  ctx.lineTo(player.x+player.face*(12+Math.cos(sw)*22),player.y+4-Math.sin(sw)*22);ctx.stroke();
+ }
+ ctx.restore();
+ // day/night tint
+ var dark=isNight()?0.42:(gameTime>0.68?0.22:0);
+ if(dark>0){ctx.fillStyle="rgba(10,14,50,"+dark+")";ctx.fillRect(0,0,cv.width,cv.height);}
+ // quest marker
+ var target=null;
+ if(questIdx===0||questIdx===4)target=npcs[0];
+ else if(questIdx===3){var k=enemies.filter(function(e){return e.king;})[0];target=k||null;}
+ if(target){
+  var mx=clamp(target.x-camX,26,cv.width-26),my=clamp(target.y-camY,30,cv.height-20);
+  ctx.fillStyle="#ffd166";ctx.font="bold 22px system-ui";ctx.textAlign="center";
+  ctx.fillText("▼",mx,my-28+Math.sin(performance.now()/300)*4);ctx.textAlign="left";
+ }
+ // minimap
+ ctx.fillStyle="rgba(10,14,30,0.75)";ctx.fillRect(cv.width-132,10,122,92);
+ ctx.fillStyle="#ffd166";ctx.beginPath();ctx.arc(cv.width-132+player.x/W*122,10+player.y/H*92,3.4,0,6.29);ctx.fill();
+ ctx.fillStyle="#57c84d";
+ enemies.forEach(function(e){ctx.fillRect(cv.width-132+e.x/W*122-1.5,10+e.y/H*92-1.5,3,3);});
+ ctx.fillStyle="#fff";ctx.font="10px system-ui";ctx.fillText("MAP",cv.width-126,22);
+}
+function loop(ts){
+ var dt=Math.min(0.05,(ts-last)/1000||0.016);last=ts;
+ update(dt);draw();requestAnimationFrame(loop);
+}
+function save(silent){
+ try{localStorage.setItem("embervale-save",JSON.stringify(
+  {player:player,questIdx:questIdx,flags:flags,gameTime:gameTime,day:day}));}catch(e){}
+ if(!silent)log("💾 Saved.");
+}
+function load(){
+ try{
+  var s=JSON.parse(localStorage.getItem("embervale-save"));
+  if(s&&s.player){player=s.player;questIdx=s.questIdx;flags=s.flags;gameTime=s.gameTime;day=s.day;log("📂 Loaded your saved game.");updateHud();return;}
+ }catch(e){}
+ log("No saved game found.");
+}
+var keyMap={arrowup:"up",w:"up",arrowdown:"down",s:"down",arrowleft:"left",a:"left",arrowright:"right",d:"right",shift:"shift"};
+document.addEventListener("keydown",function(e){
+ var k=e.key.toLowerCase();
+ if(keyMap[k]){keys[keyMap[k]]=true;e.preventDefault();}
+ if(k===" "||k==="j"){attack();e.preventDefault();}
+ if(k==="e")interact();
+ if(k==="q")drinkPotion();
+});
+document.addEventListener("keyup",function(e){var k=e.key.toLowerCase();if(keyMap[k])keys[keyMap[k]]=false;});
+document.querySelectorAll("[data-dir]").forEach(function(b){
+ var d=b.getAttribute("data-dir");
+ b.addEventListener("pointerdown",function(){touchDir=d;});
+ b.addEventListener("pointerup",function(){touchDir=null;});
+ b.addEventListener("pointerleave",function(){touchDir=null;});
+});
+document.getElementById("btnAttack").onclick=attack;
+document.getElementById("btnTalk").onclick=interact;
+document.getElementById("btnPotion").onclick=drinkPotion;
+document.getElementById("btnSave").onclick=function(){save(false);};
+document.getElementById("btnLoad").onclick=load;
+document.getElementById("btnReset").onclick=function(){resetWorld();updateHud();log("🆕 New game started.");};
+resetWorld();updateHud();requestAnimationFrame(loop);
+</script></body></html>
